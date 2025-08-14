@@ -1,2 +1,0 @@
-# medicine
-AI medical Prescription
