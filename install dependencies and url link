@@ -1,0 +1,27 @@
+# Install dependencies
+!pip install -q streamlit pyngrok
+
+from pyngrok import ngrok
+import time, webbrowser
+
+# Set your ngrok authtoken
+ngrok.set_auth_token("31EMzmSsNEpLoYRIuzjG8JnlSCu_5cWRX1XHPDhWsbP9z9CSH")
+
+# Kill any old tunnels
+try:
+    ngrok.kill()
+except:
+    pass
+
+# Start new tunnel for port 8501 (Streamlit default)
+public_url = ngrok.connect(8501, "http")
+print("Your public Streamlit URL:", public_url)
+
+# Launch Streamlit app in the background
+!streamlit run streamlit_app.py --server.port 8501 &
+
+# Give Streamlit a moment to start
+time.sleep(5)
+
+# Automatically open ngrok public URL in a browser tab
+webbrowser.open(str(public_url))
