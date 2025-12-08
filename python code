@@ -1,0 +1,249 @@
+    
+
+from typing import Dict, Tuple, List, Optional
+import re
+
+# --- Simple drug database ---
+# Fields: min_age, max_age, max_dosage_mg, warnings, alternatives (list)
+drug_database: Dict[str, Dict] = {
+    "Paracetamol": {
+        "min_age": 0,
+        "max_age": 120,
+        "max_dosage_mg": 4000,
+        "warnings": "Overdose can damage the liver.",
+        "alternatives": ["Ibuprofen"]
+    },
+    "Ibuprofen": {
+        "min_age": 12,
+        "max_age": 65,
+        "max_dosage_mg": 3200,
+        "warnings": "Can cause stomach irritation/ulcers and renal issues.",
+        "alternatives": ["Paracetamol"]
+    },
+    "Aspirin": {
+        "min_age": 18,
+        "max_age": 65,
+        "max_dosage_mg": 3000,
+        "warnings": "Not recommended for children due to Reye's syndrome; may increase bleeding risk.",
+        "alternatives": ["Paracetamol"]
+    },
+    "Cetirizine": {
+        "min_age": 2,
+        "max_age": 120,
+        "max_dosage_mg": 10,
+        "warnings": "May cause drowsiness.",
+        "alternatives": []
+    },
+    "Amoxicillin": {
+        "min_age": 0,
+        "max_age": 120,
+        "max_dosage_mg": 3000,
+        "warnings": "Allergic reactions possible.",
+        "alternatives": ["Azithromycin"]
+    },
+    "Azithromycin": {
+        "min_age": 6,
+        "max_age": 120,
+        "max_dosage_mg": 1500,
+        "warnings": "Use with caution in cardiac disease.",
+        "alternatives": ["Amoxicillin"]
+    }
+}
+
+# --- Pairwise interactions (bidirectional) ---
+# Keys are frozensets of two drug names; values are warning message.
+interactions_db: Dict[frozenset, str] = {
+    frozenset(["Ibuprofen", "Aspirin"]): "Increased bleeding risk; avoid combining NSAIDs + aspirin when possible.",
+    frozenset(["Amoxicillin", "Azithromycin"]): "Usually redundant (both are antibiotics) and may increase adverse effects.",
+    frozenset(["Ibuprofen", "Warfarin"]): "Not in DB but example: increases bleeding risk. (Warfarin not in local DB.)"
+}
+
+# --- Helper functions ---
+
+def normalize_drug_name(name: str) -> str:
+    return re.sub(r"\s+", " ", name.strip()).title()
+
+def parse_input_drugs(text: str) -> List[Tuple[str, int]]:
+    """
+    Parse user input like: "Paracetamol:500, Ibuprofen:200"
+    Returns list of (drug_name, dosage_mg)
+    """
+    items = []
+    for part in text.split(","):
+        part = part.strip()
+        if not part:
+            continue
+        if ":" not in part:
+            raise ValueError(f"Invalid drug entry '{part}'. Use Drug:dosage_mg format.")
+        name, dose = part.split(":", 1)
+        name = normalize_drug_name(name)
+        try:
+            dose_val = int(dose.strip())
+        except ValueError:
+            raise ValueError(f"Invalid dosage for '{name}': '{dose.strip()}' must be integer mg.")
+        items.append((name, dose_val))
+    return items
+
+def check_age_ok(drug: Dict, age: int) -> bool:
+    return drug["min_age"] <= age <= drug["max_age"]
+
+def check_dosage_ok(drug: Dict, dose: int) -> bool:
+    return dose <= drug["max_dosage_mg"]
+
+def find_interactions(prescribed: List[str]) -> List[Tuple[str, str, str]]:
+    """Return list of (drug1, drug2, warning) for interacting pairs."""
+    found = []
+    n = len(prescribed)
+    for i in range(n):
+        for j in range(i+1, n):
+            a, b = prescribed[i], prescribed[j]
+            key = frozenset([a, b])
+            if key in interactions_db:
+                found.append((a, b, interactions_db[key]))
+    return found
+
+def suggest_alternative(drug_name: str, dose: int, age: int, current_prescribed: List[str]) -> Optional[str]:
+
+    drug = drug_database.get(drug_name)
+    if not drug:
+        return None
+    for alt in drug.get("alternatives", []):
+        alt_info = drug_database.get(alt)
+        if not alt_info:
+            continue
+        if not check_age_ok(alt_info, age):
+            continue
+        if dose > alt_info["max_dosage_mg"]:
+            # we assume user would try a comparable dose; skip if too high
+            continue
+        # check that alt does not interact with any currently prescribed (excluding the original drug)
+        conflict = False
+        for other in current_prescribed:
+            if other == drug_name:
+                continue
+            if frozenset([alt, other]) in interactions_db:
+                conflict = True
+                break
+        if not conflict:
+            return alt
+    return None
+
+# --- Main analysis function ---
+
+def analyze_prescription(drug_entries: List[Tuple[str, int]], age: int) -> Dict:
+    report = {
+        "checked": [],
+        "interactions": [],
+        "recommendations": []
+    }
+
+    prescribed_names = [name for name, _ in drug_entries]
+
+    # 1) Check each drug for presence, age and dosage
+    for name, dose in drug_entries:
+        entry = {"drug": name, "dosage_mg": dose}
+        dbdrug = drug_database.get(name)
+        if not dbdrug:
+            entry["status"] = "not_found"
+            entry["message"] = f"❌ Drug '{name}' not found in local database."
+            report["checked"].append(entry)
+            continue
+
+        # Age check
+        if not check_age_ok(dbdrug, age):
+            entry["status"] = "age_inappropriate"
+            entry["message"] = f"⚠ Not recommended for age {age}. {dbdrug['warnings']}"
+            # try alternative
+            alt = suggest_alternative(name, dose, age, prescribed_names)
+            if alt:
+                entry["suggested_alternative"] = alt
+            report["checked"].append(entry)
+            continue
+
+        # Dosage check
+        if not check_dosage_ok(dbdrug, dose):
+            entry["status"] = "overdose"
+            entry["message"] = (f"⚠ Dosage {dose}mg exceeds safe limit of "
+                                 f"{dbdrug['max_dosage_mg']}mg. {dbdrug['warnings']}")
+            alt = suggest_alternative(name, dose, age, prescribed_names)
+            if alt:
+                entry["suggested_alternative"] = alt
+            report["checked"].append(entry)
+            continue
+
+        # If all ok
+        entry["status"] = "ok"
+        entry["message"] = f"✅ {name} at {dose}mg is within recommended limits for age {age}."
+        report["checked"].append(entry)
+
+    # 2) Check pairwise interactions
+    interaction_list = find_interactions(prescribed_names)
+    for a, b, warn in interaction_list:
+        report["interactions"].append({"pair": (a, b), "warning": warn})
+
+    # 3) Recommendations summary
+    for c in report["checked"]:
+        if c["status"] in ("overdose", "age_inappropriate", "not_found"):
+            msg = f"{c['drug']}: {c.get('message')}"
+            if "suggested_alternative" in c:
+                msg += f" → Suggested alternative: {c['suggested_alternative']}"
+            report["recommendations"].append(msg)
+
+    # Also add interaction mitigation suggestions
+    for interaction in report["interactions"]:
+        a, b = interaction["pair"]
+        warn = interaction["warning"]
+        report["recommendations"].append(f"Interaction: {a} + {b} -> {warn}")
+
+    return report
+
+# --- CLI / Interactive wrapper ---
+
+def main():
+    print("=== Multi-Drug Safety Checker ===")
+    try:
+        age = int(input("Enter patient age (years): ").strip())
+    except ValueError:
+        print("Invalid age. Please enter an integer.")
+        return
+
+    drugs_text = input("Enter drugs as comma-separated Drug:dosage_mg pairs (e.g. Paracetamol:500, Ibuprofen:200):\n").strip()
+    try:
+        drug_entries = parse_input_drugs(drugs_text)
+    except ValueError as e:
+        print("Input error:", e)
+        return
+
+    # Normalize drug names to those present in the database where possible
+    normalized_entries = []
+    for name, dose in drug_entries:
+        normalized_entries.append((name, dose))
+
+    report = analyze_prescription(normalized_entries, age)
+
+    # --- Print report ---
+    print("\n--- Check Results ---")
+    for c in report["checked"]:
+        status = c["status"]
+        if status == "ok":
+            print(c["message"])
+        else:
+            print(f"{c['drug']}: {c.get('message')}")
+            if "suggested_alternative" in c:
+                print(f"   → Suggested alternative: {c['suggested_alternative']}")
+
+    if report["interactions"]:
+        print("\n--- Detected Interactions ---")
+        for it in report["interactions"]:
+            a, b = it["pair"]
+            print(f"{a} + {b}: {it['warning']}")
+
+    if report["recommendations"]:
+        print("\n--- Recommendations ---")
+        for rec in report["recommendations"]:
+            print("-", rec)
+    else:
+        print("\nNo problems detected. Prescription looks OK with the current database.")
+
+if __name__ == "__main__":
+    main()
